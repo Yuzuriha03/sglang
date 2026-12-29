@@ -51,8 +51,8 @@ pub(super) use self::qwen38::{
 pub(super) use self::schema_types::normalize_json_schema_types;
 pub(super) use self::step3p5::{is_step3p5, render as render_step3p5};
 pub(super) use self::template_context::{
-    BorrowedTemplateRequest, TokenizationKwargMode, preserve_jinja_context, preserve_messages,
-    prints_unlike_python, request_chat_template_error, template_tools, validate_jinja_kwargs,
+    RawJinja, TokenizationKwargMode, prints_unlike_python, request_chat_template_error,
+    template_tools, validate_jinja_kwargs,
 };
 
 /// Model-specific effort and request-normalization hooks invoked by generic

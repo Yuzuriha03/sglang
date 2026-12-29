@@ -2,15 +2,16 @@
 //! model-specific renderers around Dynamo's formatters.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use dynamo_renderer::{OAIChatLikeRequest, PromptFormatter};
-use serde_json::Value;
+use dynamo_renderer::{ChatTemplate, ContextMixins, HfJinjaRenderer};
+use serde_json::{Map, Value};
 
 use super::ModelReasoningHooks;
 use super::pydantic_dump::normalize_tools;
 use crate::py::py_truthy;
-use crate::render::RenderError;
 use crate::render::template::{ChatInput, template_reasoning_args};
+use crate::render::{RenderError, TemplateError};
 
 /// `apply_chat_template` arguments SGLang passes itself: as kwargs they fail the
 /// render with 400 (Python `ValueError` / `TypeError`).
@@ -33,9 +34,18 @@ const TOKENIZATION_KWARGS: &[&str] = &[
     "tokenizer_kwargs",
 ];
 
-/// Dynamo's own template context, which `chat_template_kwargs` cannot override
-/// as they override `apply_chat_template`'s special tokens in Python.
-const CONTEXT_TOKENS: &[&str] = &["bos_token", "eos_token", "unk_token"];
+/// `tokenizer_config.json` special tokens seeded into raw Jinja contexts when
+/// not explicitly overridden by `chat_template_kwargs`.
+const CONFIG_SPECIAL_TOKENS: &[&str] = &[
+    "bos_token",
+    "eos_token",
+    "unk_token",
+    "pad_token",
+    "cls_token",
+    "sep_token",
+    "mask_token",
+    "additional_special_tokens",
+];
 
 /// How `validate_jinja_kwargs` handles `TOKENIZATION_KWARGS`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,7 +66,6 @@ pub(in crate::render) fn validate_jinja_kwargs(
     kwargs: &mut HashMap<String, Value>,
     add_generation_prompt: bool,
     tokenization_kwargs: TokenizationKwargMode,
-    reject_context_tokens: bool,
 ) -> Result<(), RenderError> {
     if let Some(message) = request_chat_template_error(request, Some(defaults)) {
         return Err(RenderError::Failed(message.into()));
@@ -115,11 +124,6 @@ pub(in crate::render) fn validate_jinja_kwargs(
             }
         }
     }
-    if reject_context_tokens
-        && let Some(key) = CONTEXT_TOKENS.iter().find(|key| kwargs.contains_key(**key))
-    {
-        return Err(RenderError::Declined(format!("chat_template_kwargs.{key}")));
-    }
     Ok(())
 }
 
@@ -145,7 +149,6 @@ pub(super) fn prepare_model_jinja_args(
     defaults: &HashMap<String, Value>,
     input: ChatInput,
     hooks: ModelReasoningHooks,
-    reject_context_tokens: bool,
 ) -> Result<HashMap<String, Value>, RenderError> {
     let (mut kwargs, effort) = template_reasoning_args(request, defaults, hooks)?;
     validate_jinja_kwargs(
@@ -154,7 +157,6 @@ pub(super) fn prepare_model_jinja_args(
         &mut kwargs,
         input.format().unwrap_or(true),
         TokenizationKwargMode::Strip,
-        reject_context_tokens,
     )?;
     if let Some(effort) = effort {
         kwargs.entry("reasoning_effort".into()).or_insert(effort);
@@ -265,100 +267,76 @@ pub(in crate::render) fn prints_unlike_python(value: &Value) -> bool {
     }
 }
 
-/// Dynamo's HF formatter rewrites message contents (joining text parts or
-/// wrapping strings in lists). SGLang has already normalized them, so restore
-/// that context immediately before evaluating the template. Generic callers
-/// without this private context keep Dynamo's normal rendering path. Returns the
-/// context key: `name`, lengthened until the template does not mention it.
-pub(crate) fn preserve_messages(config: &mut Value, name: &str) -> String {
-    wrap_context(config, name, |key| format!("{{% set messages = {key} %}}"))
+/// Compiled HF Jinja renderer paired with the checkpoint's default special
+/// tokens, rendering caller-owned JSON contexts without Dynamo's OpenAI
+/// request rewrites.
+#[derive(Clone)]
+pub struct RawJinja {
+    renderer: Arc<HfJinjaRenderer>,
+    special_tokens: Arc<HashMap<String, Value>>,
 }
 
-/// The generic checkpoint context also replaces the three token variables
-/// that Dynamo defines even when the tokenizer does not have those tokens.
-pub(crate) fn preserve_jinja_context(config: &mut Value) -> String {
-    wrap_context(config, "__sglang_chat_context", |key| {
-        ["messages", "bos_token", "eos_token", "unk_token"]
+impl RawJinja {
+    pub(in crate::render) fn new(
+        template: &ChatTemplate,
+        config: &Value,
+    ) -> Result<Self, TemplateError> {
+        let renderer =
+            HfJinjaRenderer::new(template, ContextMixins::default()).map_err(|error| {
+                TemplateError::Renderer {
+                    message: error.to_string(),
+                }
+            })?;
+        let special_tokens = CONFIG_SPECIAL_TOKENS
             .iter()
-            .map(|field| format!("{{% set {field} = {key}.{field} %}}"))
-            .collect()
-    })
-}
-
-fn wrap_context(config: &mut Value, name: &str, bindings: impl FnOnce(&str) -> String) -> String {
-    let source = config["chat_template"].as_str().unwrap_or_default();
-    let mut context = name.to_owned();
-    while source.contains(&context) {
-        context.push('_');
-    }
-    let bindings = bindings(&context);
-    if let Some(source) = config["chat_template"].as_str() {
-        config["chat_template"] =
-            format!("{{% if {context} is defined %}}{bindings}{{% endif +%}}{source}").into();
-    }
-    context
-}
-
-/// Render a model-specific Jinja prompt with optional preserved message context.
-pub(super) fn render_model_jinja(
-    formatter: &PromptFormatter,
-    message_context: Option<&str>,
-    messages: Vec<Value>,
-    tools: Option<Vec<Value>>,
-    mut args: HashMap<String, Value>,
-    format: Option<bool>,
-) -> Result<String, RenderError> {
-    let add_generation_prompt = format.unwrap_or(true);
-    let PromptFormatter::OAI(formatter) = formatter;
-    let prompt = match message_context {
-        Some(context) => {
-            args.insert(context.into(), Value::Array(messages));
-            formatter.render(&BorrowedTemplateRequest {
-                messages: &[],
-                tools: tools.as_deref(),
-                args: &args,
-                add_generation_prompt,
+            .filter_map(|key| {
+                config
+                    .get(*key)
+                    .filter(|value| !value.is_null())
+                    .map(|value| ((*key).to_owned(), value.clone()))
             })
+            .collect();
+        Ok(Self {
+            renderer: Arc::new(renderer),
+            special_tokens: Arc::new(special_tokens),
+        })
+    }
+
+    pub(in crate::render) fn build_context(
+        &self,
+        messages: Vec<Value>,
+        tools: Option<Vec<Value>>,
+        args: HashMap<String, Value>,
+        add_generation_prompt: bool,
+    ) -> Value {
+        let mut context: Map<String, Value> = args.into_iter().collect();
+        for (key, value) in self.special_tokens.as_ref() {
+            context.entry(key.clone()).or_insert_with(|| value.clone());
         }
-        None => formatter.render(&BorrowedTemplateRequest {
-            messages: &messages,
-            tools: tools.as_deref(),
-            args: &args,
-            add_generation_prompt,
-        }),
-    }
-    .map_err(|error| format!("{error:#}"))?;
-    Ok(prompt)
-}
-
-/// Borrowed template request for Dynamo's Jinja formatter. When messages travel
-/// in `args` under a [`preserve_messages`] / [`preserve_jinja_context`] key, pass `messages: &[]`.
-pub(in crate::render) struct BorrowedTemplateRequest<'a> {
-    pub messages: &'a [Value],
-    pub tools: Option<&'a [Value]>,
-    pub args: &'a HashMap<String, Value>,
-    pub add_generation_prompt: bool,
-}
-
-impl OAIChatLikeRequest for BorrowedTemplateRequest<'_> {
-    fn model(&self) -> String {
-        String::new()
+        context.insert("messages".into(), Value::Array(messages));
+        context.insert("tools".into(), tools.map_or(Value::Null, Value::Array));
+        context.insert(
+            "add_generation_prompt".into(),
+            Value::Bool(add_generation_prompt),
+        );
+        Value::Object(context)
     }
 
-    fn messages(&self) -> minijinja::Value {
-        minijinja::Value::from_serialize(self.messages)
+    pub(in crate::render) fn render_context(&self, context: &Value) -> Result<String, RenderError> {
+        self.renderer
+            .render_raw_context("default", context)
+            .map_err(|error| RenderError::Failed(format!("{error:#}")))
     }
 
-    fn tools(&self) -> Option<minijinja::Value> {
-        self.tools.map(minijinja::Value::from_serialize)
-    }
-
-    fn should_add_generation_prompt(&self) -> bool {
-        self.add_generation_prompt
-    }
-
-    fn chat_template_args(&self) -> Option<&HashMap<String, Value>> {
-        Some(self.args)
+    pub(in crate::render) fn render(
+        &self,
+        messages: Vec<Value>,
+        tools: Option<Vec<Value>>,
+        args: HashMap<String, Value>,
+        add_generation_prompt: bool,
+    ) -> Result<String, RenderError> {
+        let context = self.build_context(messages, tools, args, add_generation_prompt);
+        self.render_context(&context)
     }
 }
 

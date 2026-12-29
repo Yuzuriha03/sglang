@@ -1,13 +1,12 @@
 use std::collections::HashMap;
 
-use dynamo_renderer::PromptFormatter;
 use serde_json::Value;
 
 use super::pydantic_dump::{
     continues_final_message, engine_message, parse_tool_arguments, split_jinja_continuation,
 };
 use super::template_context::{
-    decline_unrepresentable_numbers, prepare_model_jinja_args, render_model_jinja, template_tools,
+    RawJinja, decline_unrepresentable_numbers, prepare_model_jinja_args, template_tools,
 };
 use crate::chat_protocol::is_media_part_type;
 use crate::render::RenderError;
@@ -18,8 +17,7 @@ pub(crate) fn is_beam(template: &str) -> bool {
 }
 
 pub(crate) fn render(
-    formatter: &PromptFormatter,
-    message_context: &str,
+    raw_jinja: &RawJinja,
     request: &Value,
     defaults: &HashMap<String, Value>,
     input: ChatInput,
@@ -32,7 +30,7 @@ pub(crate) fn render(
         return Err("Messages cannot be empty.".into());
     }
     let continuing = continues_final_message(request)?;
-    let args = prepare_model_jinja_args(request, defaults, input, Default::default(), true)?;
+    let args = prepare_model_jinja_args(request, defaults, input, Default::default())?;
     let tools = template_tools(request, input)?;
     let mut messages = prepare_messages(messages)?;
     let prefix = split_jinja_continuation(&mut messages, continuing, format);
@@ -40,14 +38,7 @@ pub(crate) fn render(
         return Err("no messages to render".into());
     }
     decline_unrepresentable_numbers(&messages, tools.as_deref())?;
-    let prompt = render_model_jinja(
-        formatter,
-        Some(message_context),
-        messages,
-        tools,
-        args,
-        format,
-    )?;
+    let prompt = raw_jinja.render(messages, tools, args, format.unwrap_or(true))?;
     Ok((prompt, prefix))
 }
 

@@ -3,14 +3,13 @@
 
 use std::collections::HashMap;
 
-use dynamo_renderer::PromptFormatter;
 use serde_json::{Value, json};
 
 use super::pydantic_dump::{
     continues_final_message, engine_message, parse_tool_arguments, split_jinja_continuation,
 };
 use super::template_context::{
-    decline_unrepresentable_numbers, join_text_parts, prepare_model_jinja_args, render_model_jinja,
+    RawJinja, decline_unrepresentable_numbers, join_text_parts, prepare_model_jinja_args,
     template_tools,
 };
 use crate::render::RenderError;
@@ -37,15 +36,14 @@ pub(crate) fn is_glm53(template: &str) -> bool {
 /// Render an SGLang chat request body. Returns the prompt and the
 /// `continue_final_message` prefix, which SGLang tokenizes separately.
 pub(crate) fn render(
-    formatter: &PromptFormatter,
-    message_context: &str,
+    raw_jinja: &RawJinja,
     request: &Value,
     defaults: &HashMap<String, Value>,
     mut media: Option<&mut Vec<MediaRef>>,
     input: ChatInput,
 ) -> Result<(String, String), RenderError> {
     let format = input.format();
-    let args = prepare_model_jinja_args(request, defaults, input, Default::default(), false)?;
+    let args = prepare_model_jinja_args(request, defaults, input, Default::default())?;
     let tools = template_tools(request, input)?;
     let Some(messages) = request["messages"].as_array() else {
         return Err("messages must be an array".into());
@@ -79,14 +77,7 @@ pub(crate) fn render(
             "text that spells the image placeholder".into(),
         ));
     }
-    let prompt = render_model_jinja(
-        formatter,
-        Some(message_context),
-        messages,
-        tools,
-        args,
-        format,
-    )?;
+    let prompt = raw_jinja.render(messages, tools, args, format.unwrap_or(true))?;
     if media.is_some() && prompt.matches(IMAGE_PLACEHOLDER).count() != rendered_images {
         return Err(RenderError::Declined(
             "image placeholders that do not match the images".into(),
@@ -224,7 +215,7 @@ mod tests {
             .unwrap();
         let request = crate::render::TemplateArgsRequest {
             request: &request,
-            args: std::collections::HashMap::from([("__sglang_glm53_messages".into(), json!([]))]),
+            args: std::collections::HashMap::from([("messages".into(), json!([]))]),
             messages: None,
             tools: None,
             add_generation_prompt: None,

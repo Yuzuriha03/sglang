@@ -4,14 +4,13 @@
 
 use std::collections::HashMap;
 
-use dynamo_renderer::PromptFormatter;
 use serde_json::{Value, json};
 
 use super::pydantic_dump::{
     continues_final_message, engine_message, parse_tool_arguments, split_jinja_continuation,
 };
 use super::template_context::{
-    decline_unrepresentable_numbers, prepare_model_jinja_args, render_model_jinja, template_tools,
+    RawJinja, decline_unrepresentable_numbers, prepare_model_jinja_args, template_tools,
 };
 use crate::chat_protocol::is_media_part_type;
 use crate::render::RenderError;
@@ -34,9 +33,8 @@ pub(crate) fn is_step3p5(template: &str) -> bool {
 /// Render an SGLang chat request body. Returns the prompt and the
 /// `continue_final_message` prefix, which SGLang tokenizes separately.
 pub(crate) fn render(
-    formatter: &PromptFormatter,
+    raw_jinja: &RawJinja,
     content_parts: Option<bool>,
-    message_context: &str,
     request: &Value,
     defaults: &HashMap<String, Value>,
     input: ChatInput,
@@ -49,7 +47,7 @@ pub(crate) fn render(
     if messages.is_empty() {
         return Err("Messages cannot be empty.".into());
     }
-    let args = prepare_model_jinja_args(request, defaults, input, Default::default(), true)?;
+    let args = prepare_model_jinja_args(request, defaults, input, Default::default())?;
     let tools = template_tools(request, input)?;
     let mut messages: Vec<Value> = messages
         .iter()
@@ -69,14 +67,7 @@ pub(crate) fn render(
         return Err("no messages to render".into());
     }
     decline_unrepresentable_numbers(&messages, tools.as_deref())?;
-    let prompt = render_model_jinja(
-        formatter,
-        Some(message_context),
-        messages,
-        tools,
-        args,
-        format,
-    )?;
+    let prompt = raw_jinja.render(messages, tools, args, format.unwrap_or(true))?;
     Ok((prompt, prefix))
 }
 
@@ -207,7 +198,7 @@ mod tests {
     }
 
     /// A template whose content format cannot be told leaves parts lists to the
-    /// engine; Dynamo's special tokens would win over kwargs, so those decline too.
+    /// engine; special token kwargs override the checkpoint's defaults directly.
     #[test]
     fn declines_what_it_cannot_render_as_sglang() {
         let assert_declined = |result: Result<String, TemplateError>, expected: &str| {
@@ -239,14 +230,13 @@ mod tests {
             "cannot determine the template's content format",
         );
         let checkpoint = formatter(&format!("{MARKERS}{{{{ bos_token }}}}"));
-        let kwargs = json!({
-            "messages": [{"role": "user", "content": "Hi"}],
-            "chat_template_kwargs": {"bos_token": "X"},
-        });
-        assert_declined(
-            render(&checkpoint, kwargs),
-            "chat_template_kwargs.bos_token",
-        );
+        for (bos_token, expected) in [(json!("X"), "X"), (json!(""), ""), (json!(null), "None")] {
+            let kwargs = json!({
+                "messages": [{"role": "user", "content": "Hi"}],
+                "chat_template_kwargs": {"bos_token": bos_token},
+            });
+            assert_eq!(render(&checkpoint, kwargs).unwrap(), expected);
+        }
         let media = json!({"messages": [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
         ]}]});
@@ -318,8 +308,8 @@ mod tests {
             .unwrap(),
             render(&checkpoint, request(json!({}))).unwrap(),
         );
-        // A failing reserved kwarg must still surface as 400 even when paired
-        // with an earlier declining kwarg (`bos_token`) or server-default `chat_template`.
+        // A failing reserved kwarg must still surface as 400 alongside valid
+        // special-token kwargs or a declining server-default `chat_template`.
         assert!(matches!(
             render(
                 &checkpoint,

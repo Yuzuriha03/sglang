@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 
-use dynamo_renderer::PromptFormatter;
 use serde_json::{Value, json};
 
 use super::ModelReasoningHooks;
@@ -11,7 +10,7 @@ use super::pydantic_dump::{
     continues_final_message, engine_message, parse_tool_arguments, split_jinja_continuation,
 };
 use super::template_context::{
-    decline_unrepresentable_numbers, prepare_model_jinja_args, render_model_jinja, template_tools,
+    RawJinja, decline_unrepresentable_numbers, prepare_model_jinja_args, template_tools,
 };
 use crate::chat_protocol::is_media_part_type;
 use crate::py::python_json_compact;
@@ -36,9 +35,8 @@ pub(crate) fn is_minimax_m3(template: &str) -> bool {
 /// Render an SGLang chat request body. Returns the prompt and the
 /// `continue_final_message` prefix, which SGLang tokenizes separately.
 pub(crate) fn render(
-    formatter: &PromptFormatter,
+    raw_jinja: &RawJinja,
     content_parts: Option<bool>,
-    message_context: &str,
     request: &Value,
     defaults: &HashMap<String, Value>,
     mut media: Option<&mut Vec<MediaRef>>,
@@ -61,7 +59,6 @@ pub(crate) fn render(
             minimax_m3: true,
             ..Default::default()
         },
-        false,
     )?;
     let tools = template_tools(request, input)?;
     for message in &mut messages {
@@ -111,14 +108,7 @@ pub(crate) fn render(
             "text that spells the image placeholder".into(),
         ));
     }
-    let prompt = render_model_jinja(
-        formatter,
-        Some(message_context),
-        messages,
-        tools,
-        args,
-        format,
-    )?;
+    let prompt = raw_jinja.render(messages, tools, args, format.unwrap_or(true))?;
     if media.is_some() && prompt.matches(IMAGE_PLACEHOLDER).count() != rendered_images {
         return Err(RenderError::Declined(
             "image placeholders that do not match the images".into(),
