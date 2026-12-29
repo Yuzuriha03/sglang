@@ -27,7 +27,7 @@ from sglang.srt.batch_overlap.two_batch_overlap import TboCudaGraphRunnerPlugin
 from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config
 from sglang.srt.configs.hybrid_arch import hybrid_gdn_config
 from sglang.srt.environ import envs
-from sglang.srt.kernel_plugins.nvidia.binding import prepare_megakernel
+from sglang.srt.kernel_plugins.model_forward import prepare_model_forward
 from sglang.srt.layers import deep_gemm_wrapper
 from sglang.srt.layers.dp_attention import (
     DpPaddingMode,
@@ -296,7 +296,7 @@ class BaseRunner(ABC):
         )
         if prepare_model_resources is not None:
             prepare_model_resources(mr)
-        prepare_megakernel(mr)
+        prepare_model_forward(mr)
         self._finalize_symm_workspaces()
 
         if hybrid_gdn_config(mr.model_config) is not None:

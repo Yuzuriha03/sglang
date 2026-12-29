@@ -439,10 +439,12 @@ def run_resolution_pipeline(server_args: Any) -> None:
 
     # needs the resolved CUDA-graph, attention-backend and speculative settings
     from sglang.srt.kernel_plugins.amd.binding import handle_monokernel
+    from sglang.srt.kernel_plugins.model_forward import validate_model_forward
     from sglang.srt.kernel_plugins.nvidia.binding import (
         handle_nvidia_megakernel,
     )
 
+    run_hook(validate_model_forward, server_args)
     # first, so a server with both kernel flags gets every reason in one error
     run_hook(handle_nvidia_megakernel, server_args)
     run_hook(handle_monokernel, server_args)

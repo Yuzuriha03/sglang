@@ -702,6 +702,11 @@ class KVCacheConfigurator:
         )
 
     @property
+    def model_forward_layout(self):
+        provider = getattr(self.model, "_model_forward", None)
+        return getattr(provider, "pool_layout", None)
+
+    @property
     def pool_page_size(self) -> int:
         return get_schedule().page_size * self.loc_space_scale
 
@@ -2058,6 +2063,16 @@ class KVCacheConfigurator:
         req_to_token_pool: ReqToTokenPool,
         state: Optional[StateStorage] = None,
     ) -> KVCache:
+        if (layout := self.model_forward_layout) is not None:
+            if self.pool_page_size != layout.page_size or self.is_draft_worker:
+                raise ValueError("incompatible model forward KV layout")
+            return layout.build(
+                size=sizes.max_total_num_tokens,
+                page_size=self.pool_page_size,
+                dtype=self.kv_cache_dtype,
+                device=self.device,
+            )
+
         # MTP drafts sharing the target's sharded allocator need the same shard
         # layout with separate KV storage. Handle them before the normal pool
         # dispatch; targets and drafts without that allocator fall through.

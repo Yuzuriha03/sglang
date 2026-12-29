@@ -113,9 +113,7 @@ from sglang.srt.eplb.expert_location_updater import ExpertLocationUpdater
 from sglang.srt.kernel_plugins.amd.binding import (
     install_monokernel_forward,
 )
-from sglang.srt.kernel_plugins.nvidia.binding import (
-    install_megakernel,
-)
+from sglang.srt.kernel_plugins.model_forward import install_model_forward
 from sglang.srt.kv_canary.api import install_canary
 from sglang.srt.kv_canary.runner.canary_manager import CanaryManager, context_tuple
 from sglang.srt.kv_canary.token_oracle.install import install_token_oracle_from_env
@@ -888,7 +886,7 @@ class ModelRunner:
         )
         self.maybe_enable_batch_invariant_mode()
         self.configure_kv_cache_dtype()
-        # Select the target's stream before install_megakernel reads it.
+        # Select the target's stream before installing the forward.
         configure_dspark_aux_stream(
             model=self.model,
             dflash_use_aux_hidden_state=self.spec_aux_config.dflash_use_aux_hidden_state,
@@ -896,14 +894,13 @@ class ModelRunner:
             draft_hf_config=self.spec_aux_config.draft_hf_config,
         )
         # after every post-load change to the model, before the KV cache is sized
-        install_megakernel(
+        install_model_forward(
             model=self.model,
             hf_config=self.model_config.hf_config,
             capture_tail_hooks=self.capture_tail_hooks,
             is_draft=self.is_draft_worker,
-            launch_provider=getattr(
-                self.server_args, "_nvidia_megakernel_provider", None
-            ),
+            server_args=self.server_args,
+            decode_num_tokens_per_req=self.decode_num_tokens_per_req,
         )
         allocate_mega_moe_buffers(self.model)
 

@@ -86,6 +86,7 @@ BINDINGS: dict[str, WorkerMember] = {
     "kv_injector": WorkerMember("_kv_injector", object),
     "tp_sync": WorkerMember("_tp_sync", object),
     "verify_planner": WorkerMember("_verify_planner", object),
+    "verify_executor": WorkerMember("_verify_executor", object),
     "observers": WorkerMember("_observers", object),
     "simulated_correct_len": WorkerMember(
         "_simulated_num_correct_drafts", (torch.Tensor, type(None))
@@ -137,9 +138,14 @@ def bind_dspark_runtime(
     """The runtime the target's build names, bound to ``worker``, or None for SGLang's
     round (flag off, no build, a build naming none, or attention DP, whose ranks hold
     different batches). Collective."""
-    if not megakernel_enabled():
+    built = None if target_model is None else vars(target_model).get("_model_forward")
+    if built is None:
+        if not megakernel_enabled():
+            return None
+        built = built_megakernel(target_model)
+    elif not getattr(built, "dspark_runtime", ""):
+        # The named provider already agreed on this during installation.
         return None
-    built = built_megakernel(target_model)
     offers = isinstance(built, SupportsDSparkRuntime)
     path = built.dspark_runtime if offers else ""
     attn_dp = get_parallel().attn_dp_enabled

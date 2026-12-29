@@ -14,6 +14,7 @@ The code is split at the kernel/runtime boundary.
 
 ```
 kernels/plugin_kernels/      # provider contracts and registration
+  model_forward.py           #   complete target forwards from named providers
   megakernel/spec.py         #   shared megakernel contract and target-aware registry
   amd/spec.py                #   AMD monokernel contract and registry
   <hardware>/<model>/        #   thin wrappers around the library's kernels
@@ -27,6 +28,7 @@ srt/kernel_plugins/          # SGLang's integration
 | Hardware | Server flag | Library |
 | --- | --- | --- |
 | `nvidia/` | `--enable-megakernel` | [sgl-nvidia-mega](https://github.com/sgl-project/sgl-nvidia-mega) |
+| `amd/` | `--model-forward-backend mono` | [sgl-amd-mono](https://github.com/sgl-project/sgl-amd-mono) |
 | `amd/` | `--enable-amd-monokernel` | [sgl-amd-mono](https://github.com/sgl-project/sgl-amd-mono) |
 | `xpu/` | `--enable-xpu-monokernel` | [sgl-kernel-xpu](https://github.com/sgl-project/sgl-kernel-xpu) |
 
@@ -59,6 +61,44 @@ checks.
 API v5 uses `Requirements.device_targets` for device targeting and replaces
 `MegakernelSpec.features` with these argument-level requirements. Use `Requirements.ragged_verify_modes` to declare supported
 speculative verify modes.
+
+### Model forwards on ROCm
+
+Register a [`ModelForwardSpec`](model_forward.py) for API 1.0 (`api_version=1`)
+from the package's `sglang.srt.plugins` entry point. The command
+`--model-forward-backend example` selects the matching registration
+for the model and device. Omit the flag for SGLang's built-in forward.
+Leave `--enable-megakernel` and `--enable-amd-monokernel` off when selecting a forward.
+
+```python
+from sglang.kernels.plugin_kernels.model_forward import register
+
+register(
+    architecture="ExampleForCausalLM",
+    target="rocm",
+    backend="example",
+    path="example.forward:SPEC",
+)
+```
+
+SGLang checks AMD launch requirements before starting HIP. After loading
+weights and before sizing KV, each rank calls `build(model, hf_config, context)`.
+All ranks must agree before SGLang installs either callable.
+
+- `forward` preserves the loaded model's inputs and outputs. For prefill graphs,
+  also provide `forward_body` and the two metadata methods described in
+  [`SupportsPrefillBody`](megakernel/spec.py). Call the transformer module from
+  `forward` so replay can temporarily replace its body.
+- `build_draft` optionally builds a separate forward for the draft model.
+  The target can name a `dspark_runtime` for the full decode round.
+  Otherwise SGLang orchestrates proposal, verification and acceptance.
+- A target can supply a `KVPoolLayout` with a page size, bytes per token and
+  pool factory. SGLang adds the draft budget separately. An optional
+  `prepare(*, token_to_kv_pool, req_to_token_pool, attn_backend)` on the built
+  provider must tolerate repeated calls before graph capture.
+
+Once a forward starts, failures propagate. Retrying the original model could
+write the same KV entries twice.
 
 ### Out-of-tree platform selection
 
