@@ -1219,8 +1219,17 @@ def megakernel_config_disable_reasons(
     *, spec: MegakernelSpec, cfg: Any, hf_config: Any, model_config: Any = None
 ) -> list[str]:
     """Validate a resolved provider configuration without querying the device."""
+    return megakernel_launch_disable_reasons(cfg, spec) + provider_requirements(
+        spec=spec, cfg=cfg, hf_config=hf_config, model_config=model_config
+    )
+
+
+def provider_requirements(
+    *, spec: MegakernelSpec, cfg: Any, hf_config: Any, model_config: Any = None
+) -> list[str]:
+    """Validate the spec's explicit requirements independently of launch defaults."""
     req = spec.requires
-    reasons = megakernel_launch_disable_reasons(cfg, spec)
+    reasons = []
     one_of = [
         ("tp_size", cfg.tp_size, req.tp_sizes),
         (
@@ -1336,8 +1345,12 @@ def install_megakernel_hooks(server_args: Any, *, gpu_id: int) -> None:
     spec, _ = find_spec(architectures=archs, isa=_device_target_before_cuda(gpu_id))
     if spec is None or spec.register_hooks is None:
         return
+    apply_provider_hooks(spec, _plugin_source())
+
+
+def apply_provider_hooks(spec: MegakernelSpec, source: HookSource) -> None:
     before = HookRegistry.hook_counts()
-    with HookRegistry.registering_as(_plugin_source()):
+    with HookRegistry.registering_as(source):
         spec.register_hooks()
     targets = sorted(
         target
@@ -1363,7 +1376,7 @@ def install_megakernel_hooks(server_args: Any, *, gpu_id: int) -> None:
         ]
     )
     logger.info(
-        "NVIDIA megakernel: %s hooks %d targets before the model is built",
+        "Megakernel: %s hooks %d targets before the model is built",
         spec.name,
         len(targets),
     )

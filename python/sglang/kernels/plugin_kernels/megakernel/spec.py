@@ -83,6 +83,24 @@ class WeightRelayout(msgspec.Struct, frozen=True):
     row_pad: int = 0
 
 
+class KVPoolLayout(msgspec.Struct, frozen=True):
+    """An optional target KV pool. SRT still owns slots, page allocation and the draft.
+
+    The factory receives size (tokens), page_size, dtype and device by keyword.
+    bytes_per_token includes all target layers on this rank, excluding the draft.
+    """
+
+    page_size: int
+    bytes_per_token: int
+    build: Callable[..., Any]
+
+    def __post_init__(self):
+        if self.page_size <= 0 or self.bytes_per_token <= 0 or not callable(self.build):
+            raise ValueError(
+                "a KV layout requires a positive budget and a pool factory"
+            )
+
+
 class Step(msgspec.Struct, frozen=True):
     """A covered step, decided from host state alike on every rank.
 

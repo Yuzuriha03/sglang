@@ -54,7 +54,6 @@ from sglang.srt.runtime_context import (
 if TYPE_CHECKING:
     from transformers import PretrainedConfig
 
-    from sglang.kernels.plugin_kernels.model_forward import ModelForwardSpec
     from sglang.srt.configs.model_config import ModelConfig
     from sglang.srt.model_executor.forward_batch_info import ForwardBatch
     from sglang.srt.model_executor.runner.decode_cuda_graph_runner import (
@@ -191,23 +190,6 @@ def monokernel_disable_reasons(
     )
     if spec is None:
         return None, [why]
-    return spec, config_disable_reasons(
-        cfg=cfg,
-        model_config=model_config,
-        spec=spec,
-        tp_sizes=spec.devices[isa].tp_sizes,
-    )
-
-
-def config_disable_reasons(
-    *,
-    cfg: Any,
-    model_config: ModelConfig,
-    spec: MonoSpec | ModelForwardSpec,
-    tp_sizes: Iterable[int],
-) -> list[str]:
-    """Check the launch features and requirements shared by AMD providers."""
-    hf_config = model_config.hf_config
     reasons = [
         f"{f.value} is in use and the spec does not accept it"
         for f in sorted(features_in_use(cfg) - spec.features, key=lambda f: f.name)
@@ -216,7 +198,7 @@ def config_disable_reasons(
     dtype = str(model_config.dtype).replace("torch.", "")  # resolved, e.g. bfloat16
     _, decode_backend = attention_backends_of(cfg)
     one_of = [
-        ("tp_size", cfg.tp_size, tp_sizes),
+        ("tp_size", cfg.tp_size, spec.devices[isa].tp_sizes),
         ("dtype", dtype, req.dtypes),
         # Served steps run on the decode-phase backend.
         ("decode attention backend", decode_backend, req.attention_backends),
@@ -251,7 +233,7 @@ def config_disable_reasons(
                 reasons.append(f"{flag} needs a BITWISE spec, and this one is not")
     if spec.config_disable_reasons is not None:
         reasons += spec.config_disable_reasons(cfg, hf_config)
-    return reasons
+    return spec, reasons
 
 
 def covered_capture_sizes(

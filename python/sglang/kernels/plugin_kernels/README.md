@@ -14,11 +14,11 @@ The code is split at the kernel/runtime boundary.
 
 ```
 kernels/plugin_kernels/      # provider contracts and registration
-  model_forward.py           #   complete target forwards from named providers
   megakernel/spec.py         #   shared megakernel contract and target-aware registry
   amd/spec.py                #   AMD monokernel contract and registry
   <hardware>/<model>/        #   thin wrappers around the library's kernels
 srt/kernel_plugins/          # SGLang's integration
+  model_forward.py           #   target and draft installation on ROCm
   nvidia/settings.py         #   NVIDIA provider launch settings
   <hardware>/binding.py      #   startup checks, weight observation, TP agreement,
                              #   CUDA graph coverage, forward dispatch and fallback,
@@ -64,41 +64,37 @@ speculative verify modes.
 
 ### Model forwards on ROCm
 
-Register a [`ModelForwardSpec`](model_forward.py) for API 1.0 (`api_version=1`)
-from the package's `sglang.srt.plugins` entry point. The command
-`--model-forward-backend example` selects the matching registration
-for the model and device. Omit the flag for SGLang's built-in forward.
-Leave `--enable-megakernel` and `--enable-amd-monokernel` off when selecting a forward.
+`--model-forward-backend mono` selects the exact ROCm registration for
+the served architecture. It uses the existing [MegakernelSpec](megakernel/spec.py)
+and its version check. Leave `--enable-megakernel` and
+`--enable-amd-monokernel` off. Omit the backend option for built-in execution.
+
+A plugin registers its spec from the `sglang.srt.plugins` entry point.
 
 ```python
-from sglang.kernels.plugin_kernels.model_forward import register
+from sglang.kernels.plugin_kernels.megakernel.spec import register
 
 register(
     architecture="ExampleForCausalLM",
     target="rocm",
-    backend="example",
     path="example.forward:SPEC",
 )
 ```
 
-SGLang checks AMD launch requirements before starting HIP. After loading
-weights and before sizing KV, each rank calls `build(model, hf_config, context)`.
-All ranks must agree before SGLang installs either callable.
-
-- `forward` preserves the loaded model's inputs and outputs. For prefill graphs,
-  also provide `forward_body` and the two metadata methods described in
-  [`SupportsPrefillBody`](megakernel/spec.py). Call the transformer module from
-  `forward` so replay can temporarily replace its body.
-- `build_draft` optionally builds a separate forward for the draft model.
-  The target can name a `dspark_runtime` for the full decode round.
-  Otherwise SGLang orchestrates proposal, verification and acceptance.
-- A target can supply a `KVPoolLayout` with a page size, bytes per token and
-  pool factory. SGLang adds the draft budget separately. An optional
-  `prepare(*, token_to_kv_pool, req_to_token_pool, attn_backend)` on the built
-  provider must tolerate repeated calls before graph capture.
-
-Once a forward starts, failures propagate. Retrying the original model could
-write the same KV entries twice.
+1. The launcher validates the spec. Each worker checks the same registration
+   before applying `register_hooks`. A loader hook can select a model subclass
+   before weight conversion.
+2. SRT calls `build` separately for target and draft. The ranks agree on the
+   graph entries and cache layout before installing the forwards. A target's
+   `KVPoolLayout` describes the page size, bytes per token on this rank and
+   pool factory. SRT budgets the draft separately.
+3. The plugin's `plan` selects a step using host data. For breakable prefill,
+   implement `SupportsPrefillBody` and invoke the transformer module from
+   `forward` so SRT can substitute its replay function. After a destructive
+   weight transformation, cover every step or reject the launch.
+4. A target can supply `SupportsDSparkRuntime` for its graph runners and
+   verification. Restore ordinary logits before declining a batch. SRT
+   retains request scheduling, acceptance policy and output publication.
 
 ### Out-of-tree platform selection
 
