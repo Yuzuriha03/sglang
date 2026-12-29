@@ -40,6 +40,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+class DSparkVerification(Protocol):
+    """Optional layout shared by the proposal, verify graphs and stock round.
+
+    The host owns sampling policy, logits edits and result publication. A
+    provider that declines a batch restores both tensors before returning None.
+    """
+
+    def init_draft(self, sampler) -> None: ...
+    def finish_capture(self) -> None: ...
+    def prepare(self, output, *, batch, ids, draft, info, eligible): ...
+    def finalize(
+        self, layout, executor, *, ids, draft, info, prefix_lens, draft_tokens
+    ): ...
+
+
 class DSparkRuntime(Protocol):
     """The class a megakernel build names; the worker calls the three phases."""
 
@@ -87,6 +102,8 @@ BINDINGS: dict[str, WorkerMember] = {
     "tp_sync": WorkerMember("_tp_sync", object),
     "verify_planner": WorkerMember("_verify_planner", object),
     "verify_executor": WorkerMember("_verify_executor", object),
+    "decode_graph_allowed": WorkerMember("_decode_graph_allowed", bool),
+    "simulate_acc_greedy": WorkerMember("_simulate_acc_greedy", bool),
     "observers": WorkerMember("_observers", object),
     "simulated_correct_len": WorkerMember(
         "_simulated_num_correct_drafts", (torch.Tensor, type(None))
@@ -108,6 +125,16 @@ BINDINGS: dict[str, WorkerMember] = {
 }
 
 
+class DSparkSampling(msgspec.Struct, frozen=True):
+    """Keep acceptance, RNG and reduction order identical to the worker's."""
+
+    draft_softmax: Callable
+    split_count: Callable
+    draw_uniforms: Callable
+    accept_from_probs: Callable
+    gather_bonus: Callable
+
+
 class DSparkBinding:
     """A runtime's view of its worker: the bindings it declared, read by name."""
 
@@ -118,6 +145,18 @@ class DSparkBinding:
             raise RuntimeError(f"{FLAG}: the DSPARK binding has no name {unknown}")
         self._worker = worker
         self._names = names
+
+    @staticmethod
+    def sampling() -> DSparkSampling:
+        from sglang.kernels.ops.speculative.dspark import dspark_accept
+
+        return DSparkSampling(
+            draft_softmax=dspark_accept.softmax_temp_triton,
+            split_count=dspark_accept.softmax_temp_split_count,
+            draw_uniforms=dspark_accept.draw_shared_uniform_samples,
+            accept_from_probs=dspark_accept.accept_sampling_from_probs,
+            gather_bonus=dspark_accept.gather_two_level_bonus_triton,
+        )
 
     def pull(self, name: str) -> Any:
         if name not in self._names:
@@ -170,4 +209,9 @@ def bind_dspark_runtime(
         (runtime.target_graph_runner is None, runtime.draft_graph_runner is None),
         what="DSPARK graph runners",
     )
+    if vars(target_model).get("_model_forward") is not None:
+        megakernel_agree(
+            getattr(runtime, "verification", None) is not None,
+            what="DSPARK verification layout",
+        )
     return runtime

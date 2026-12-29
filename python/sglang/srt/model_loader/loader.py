@@ -404,6 +404,12 @@ def _initialize_model(
     if load_config.draft_model_idx is not None:
         kwargs["draft_model_idx"] = load_config.draft_model_idx
 
+    if load_config.model_forward_selection is not None:
+        from sglang.srt.kernel_plugins.model_forward import forward_model_class
+
+        model_class = forward_model_class(
+            model_class, model_config, load_config.model_forward_selection
+        )
     model = model_class(**kwargs)
     check_stage_producers(model)
     return model

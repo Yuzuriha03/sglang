@@ -359,6 +359,7 @@ def build_load_config(
         modelexpress_transport=modelexpress_transport_of(server_args),
         rl_quant_profile=get_model().rl_quant_profile,
         draft_model_idx=draft_model_idx,
+        model_forward_selection=getattr(server_args, "_model_forward_selection", None),
         weight_cache_mode=weight_cache_mode,
         weight_cache_socket=weight_cache_socket,
         weight_cache_transport=weight_cache_transport,

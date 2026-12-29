@@ -61,6 +61,24 @@ def validate_model_forward(server_args):
     server_args._model_forward_selection = (cfg.model_forward_backend, selection)
 
 
+def forward_model_class(model_class, model_config, selection):
+    """Select a loader subclass before quantization consumes checkpoint weights."""
+    backend, _ = selection
+    draft = model_config.is_draft_model
+    _, spec = _resolve(
+        model_config.hf_config,
+        backend,
+        selection,
+        draft=draft,
+    )
+    if spec.model_class is None or (draft and spec.build_draft is None):
+        return model_class
+    selected = spec.model_class(model_class, draft=draft)
+    if not isinstance(selected, type) or not issubclass(selected, model_class):
+        raise TypeError("model forward must preserve the checkpoint loader class")
+    return selected
+
+
 def _agree(phase, run):
     """Propagate local errors before a peer enters the next phase."""
     try:

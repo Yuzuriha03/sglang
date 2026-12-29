@@ -548,6 +548,10 @@ def attn_backend_wrapper(runner: "ModelRunner", full_attn_backend: "AttentionBac
     from sglang.srt.configs.model_config import is_minimax_sparse
     from sglang.srt.configs.step5 import Step5Config
 
+    provider = getattr(getattr(runner, "model", None), "_model_forward", None)
+    if provider is not None and hasattr(provider, "wrap_attention_backend"):
+        return provider.wrap_attention_backend(runner, full_attn_backend)
+
     if isinstance(runner.model_config.hf_text_config, (Dots3Config, Step5Config)):
         return runner.model_config.hf_text_config.wrap_attention_backend(
             runner, full_attn_backend

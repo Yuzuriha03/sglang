@@ -71,6 +71,9 @@ class ModelForwardSpec(msgspec.Struct, frozen=True):
     numerics: Numerics
     build: Builder
     build_draft: Optional[Builder] = None
+    # A provider needing the untransformed checkpoint can subclass the stock
+    # model and override load_weights. It must preserve the loader contract.
+    model_class: Optional[Callable[..., type[torch.nn.Module]]] = None
     model_disable_reasons: Optional[Callable[[torch.nn.Module, Any], list[str]]] = None
     config_disable_reasons: Optional[Callable[[Any, Any], list[str]]] = None
 

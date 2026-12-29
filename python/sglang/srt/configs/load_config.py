@@ -121,6 +121,10 @@ class LoadConfig:
     # For multi-layer MTP
     draft_model_idx: Optional[int] = None
 
+    # A named forward may need to pack weights before quantization. The
+    # launcher selects one provider for the target and any companion draft.
+    model_forward_selection: Optional[tuple[str, tuple[str, str]]] = None
+
     # Weight cache daemon options
     weight_cache_mode: str = "off"  # "off", "daemon", "client"
     weight_cache_socket: Optional[str] = None  # Path to daemon socket (for client mode)
