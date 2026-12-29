@@ -14,7 +14,12 @@ from sglang.kernels.plugin_kernels.amd.spec import Numerics, NumericsKind, Requi
 from sglang.kernels.plugin_kernels.megakernel import spec as megakernel
 from sglang.srt.kernel_plugins import model_forward as binding
 from sglang.srt.kernel_plugins.nvidia.dspark_runtime_binding import bind_dspark_runtime
-from sglang.srt.runtime_context import get_parallel, publish, reset_context
+from sglang.srt.runtime_context import (
+    get_parallel,
+    get_schedule,
+    publish,
+    reset_context,
+)
 from sglang.srt.server_args import ServerArgs
 from sglang.test.ci.ci_register import register_cpu_ci
 from sglang.test.test_utils import CustomTestCase
@@ -33,6 +38,7 @@ class Tower(torch.nn.Module):
 
 
 class Provider:
+    pool_layout = api.KVPoolLayout(page_size=128, bytes_per_token=16, build=object)
     dspark_runtime = f"{__name__}:Runtime"
 
     def __init__(self, model, *_):
@@ -105,6 +111,32 @@ class TestModelForward(CustomTestCase):
                     expected=("old", ("Tower", "bad:SPEC")),
                 )
 
+    def test_selection_reaches_the_checkpoint_loader(self):
+        selection = ("example", ("Tower", f"{__name__}:SPEC"))
+        target = SimpleNamespace(hf_config=object(), is_draft_model=False)
+        draft = SimpleNamespace(hf_config=object(), is_draft_model=True)
+
+        class Packed(Tower):
+            pass
+
+        def choose(cls, *, draft):
+            self.assertIs(cls, Tower)
+            return object if draft else Packed
+
+        spec = replace(SPEC, model_class=choose)
+        with patch.object(
+            binding, "_resolve", return_value=(selection[1], spec)
+        ) as resolve:
+            self.assertIs(binding.forward_model_class(Tower, target, selection), Packed)
+            resolve.assert_called_once_with(
+                target.hf_config, "example", selection, draft=False
+            )
+            # No draft builder means no intervention in the draft checkpoint.
+            self.assertIs(binding.forward_model_class(Tower, draft, selection), Tower)
+            resolve.return_value = (selection[1], replace(spec, build_draft=Provider))
+            with self.assertRaisesRegex(TypeError, "preserve"):
+                binding.forward_model_class(Tower, draft, selection)
+
     def test_peer_failure_leaves_both_forwards_intact(self):
         args = ServerArgs(model_path="dummy", model_forward_backend="example")
         publish(args, role="test")
@@ -126,6 +158,8 @@ class TestModelForward(CustomTestCase):
 
         with (
             get_parallel().override(tp_group=SimpleNamespace(world_size=1), tp_rank=0),
+            # Providers can resolve the page size without a CLI value.
+            get_schedule().override(page_size=128),
             patch.object(
                 binding,
                 "_resolve",

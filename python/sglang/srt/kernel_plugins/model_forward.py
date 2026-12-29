@@ -14,7 +14,13 @@ from sglang.srt.kernel_plugins.amd.binding import (
     config_disable_reasons,
     deadline_s,
 )
-from sglang.srt.runtime_context import get_context, get_device, get_exec, get_parallel
+from sglang.srt.runtime_context import (
+    get_context,
+    get_device,
+    get_exec,
+    get_parallel,
+    get_schedule,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +171,7 @@ def _install(*, server_args, model, hf_config, tokens_per_request, draft=False):
         if layout is not None:
             if draft or not isinstance(layout, KVPoolLayout):
                 raise TypeError("only the target can offer a KVPoolLayout")
-            if layout.page_size != server_args.page_size:
+            if layout.page_size != get_schedule().page_size:
                 raise ValueError(
                     f"the model forward requires --page-size {layout.page_size}"
                 )
