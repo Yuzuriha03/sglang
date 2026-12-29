@@ -155,7 +155,7 @@ from sglang.srt.hf_transformers import (
     get_tokenizer,
     get_tokenizer_from_processor,
 )
-from sglang.srt.kernel_plugins.model_forward import install_megakernel_hooks
+from sglang.srt.kernel_plugins.megakernel.lifecycle import install_megakernel_hooks
 from sglang.srt.layers.cp.base import get_cp_strategy, is_cp_sharded_padded
 from sglang.srt.layers.cp.utils import from_cp_sharded
 from sglang.srt.layers.dp_attention import get_dp_tp_group, require_mlp_sync
@@ -525,7 +525,7 @@ from sglang.srt.utils import (
     triton_load_watch,
 )
 from sglang.srt.utils.common import TypeBasedDispatcher
-from sglang.srt.utils.device import is_confidential_compute, is_npu
+from sglang.srt.utils.device import is_confidential_compute, is_npu, is_xpu
 from sglang.srt.utils.foundry_adapter import activate_foundry, get_foundry_adapter
 from sglang.srt.utils.numa_utils import get_numa_node_if_available, numa_bind_to_node
 from sglang.srt.utils.torch_memory_saver_adapter import TorchMemorySaverAdapter
@@ -608,6 +608,7 @@ def _accumulate_decode_moment(
 
 _is_npu = is_npu()
 _is_hip = is_hip()
+_is_xpu = is_xpu()
 
 
 class Scheduler(
@@ -675,9 +676,6 @@ class Scheduler(
         # Keep __init__ as an orchestrator: sequence init_* and maybe_init_* calls
         # with minimal glue. Move substantial component-specific logic into
         # dedicated methods instead of adding inline blocks here.
-        from sglang.srt.kernel_plugins.megakernel import check_oot_megakernel_worker
-
-        check_oot_megakernel_worker(server_args)
         self.init_startup_timing_begin()
         self.is_initializing = True
         # init_soft_watchdog starts a daemon thread that reads these on its first tick.
@@ -2492,14 +2490,15 @@ class Scheduler(
 
         if self.device == "cpu":
             self.schedule_stream.synchronize = lambda: None  # No-op for CPU
-        elif (is_cuda() or _is_hip) and self.schedule_stream is not self.forward_stream:
-            # CUDA/HIP streams come from a fixed round-robin pool. Redraw if this
-            # stream aliases forward_stream, which would eliminate scheduler
-            # overlap. Only CUDA/HIP streams expose a ``cuda_stream`` handle;
-            # other accelerators (e.g. NPU/XPU) skip the alias check.
+        elif (
+            is_cuda() or _is_hip or _is_xpu
+        ) and self.schedule_stream is not self.forward_stream:
+            # CUDA/HIP and XPU streams come from a fixed round-robin pool. Redraw if
+            # this stream aliases forward_stream, which would eliminate scheduler
+            # overlap. Other accelerators skip the alias check.
             if self._gpu_work_on_forward_stream():
                 self.schedule_stream = self.forward_stream
-            elif self.schedule_stream.cuda_stream == self.forward_stream.cuda_stream:
+            elif self.schedule_stream.stream_id == self.forward_stream.stream_id:
                 self.schedule_stream = allocate_distinct_stream(
                     self.device_module, (self.forward_stream,)
                 )

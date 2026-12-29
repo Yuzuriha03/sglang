@@ -47,6 +47,7 @@ from sglang.srt.configs.step5 import (
     step5_verify_tokens,
 )
 from sglang.srt.environ import envs
+from sglang.srt.kernel_plugins.megakernel.lifecycle import model_forward_layout
 from sglang.srt.layers.dcp.layout import dsa_shards_index_k
 from sglang.srt.mem_cache import deepseek_v4_memory_pool
 from sglang.srt.mem_cache.allocation_sizing import (
@@ -367,7 +368,7 @@ class DefaultPoolConfigurator(MemoryPoolConfigurator):
         self._num_layers = num_layers
 
         # Override only the target. The draft budget below is independent.
-        layout = kvc.model_forward_layout
+        layout = model_forward_layout(kvc.model)
         self._cell_size = (
             layout.bytes_per_token
             if layout is not None

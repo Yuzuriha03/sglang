@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import msgspec
 import torch
 
-from sglang.srt.kernel_plugins.nvidia.binding import (
+from sglang.srt.kernel_plugins.megakernel.binding import (
     megakernel_agree,
     megakernel_draft_sampler,
 )
@@ -40,7 +40,7 @@ class DsparkDraftStrategy:
 
 
 class _SpecializedDsparkDraftStrategy(DsparkDraftStrategy):
-    log_suffix = "; the NVIDIA megakernel may run it"
+    log_suffix = "; the provider may run it"
 
     def __init__(self, steps: DraftSteps) -> None:
         self._steps = steps
